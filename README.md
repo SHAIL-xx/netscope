@@ -138,6 +138,23 @@ The Deployment uses `/healthz` as the liveness probe and `/readyz` as the readin
 requests and limits, and runs as a non-root user with a read-only root filesystem, no Linux capabilities and no
 privilege escalation. The image is pulled from GHCR.
 
+## Infrastructure as code (Terraform)
+
+`infra/` describes how to run netscope on AWS ECS (Fargate) with Terraform: one reusable module and one
+environment that targets a local AWS emulator ([Floci](https://github.com/floci-io/floci)), so it runs with
+no AWS account and no cost.
+
+```bash
+bash infra/floci-up.sh                        # start the local emulator
+cd infra/envs/local && terraform init && terraform apply
+cd ../../.. && bash infra/verify-local.sh     # checks the container really runs and answers
+cd infra/envs/local && terraform destroy
+```
+
+It creates an ECS cluster, a task definition (image from GHCR, read-only root filesystem, health check,
+logs to CloudWatch), a service, a security group, an IAM role limited to writing its own logs, and a
+CloudWatch log group. The dashboard is reachable only from the addresses in `allowed_cidr_blocks`.
+
 ## Testing and CI
 
 ```bash
@@ -169,6 +186,7 @@ and the Grafana dashboard JSON. Pushing a tag such as `v0.1.1` builds the image,
 - Results are kept in memory, so history comes from Prometheus.
 - Alerts appear in the Prometheus UI only. There is no Alertmanager, so no notifications are sent.
 - The web server handles one request at a time, which is enough for a dashboard and a scraper but not for heavy traffic.
+- The Terraform code has only been run against the local emulator, not against real AWS.
 
 ## Project layout
 
@@ -181,4 +199,5 @@ monitoring/          Prometheus config, alert rules, Grafana provisioning and da
 docker-compose.yml   netscope + Prometheus + Grafana
 Dockerfile           non-root image with a health check
 .github/workflows/   CI and image publishing
+infra/               Terraform: reusable module and a local (Floci) environment
 ```
