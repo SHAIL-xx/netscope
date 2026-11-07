@@ -49,10 +49,14 @@ flowchart LR
 
 ## Quick start
 
-**Command line** (Python 3.12 or newer):
+**Command line** (Python 3.12 or newer). From the project directory, create and activate a
+virtual environment, then install Netscope:
 
 ```bash
-pip install -e .
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+python -m pip install -e .
 netscope --once github.com                    # one report, then exit
 netscope github.com example.com --interval 5  # watch mode: dashboard and /metrics on http://127.0.0.1:8000/
 ```
@@ -143,6 +147,10 @@ privilege escalation. The image is pulled from GHCR.
 `infra/` describes how to run netscope on AWS ECS (Fargate) with Terraform: one reusable module and one
 environment that targets a local AWS emulator ([Floci](https://github.com/floci-io/floci)), so it runs with
 no AWS account and no cost.
+
+> **Local demo only:** this Terraform environment targets Floci and has not been validated against AWS.
+> Do not use it to provision production resources without adapting and reviewing the provider, networking,
+> IAM permissions, and deployment configuration.
 
 ```bash
 bash infra/floci-up.sh                        # start the local emulator
