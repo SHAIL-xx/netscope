@@ -59,6 +59,7 @@ python -m pip install --upgrade pip
 python -m pip install -e .
 netscope --once github.com                    # one report, then exit
 netscope github.com example.com --interval 5  # watch mode: dashboard and /metrics on http://127.0.0.1:8000/
+netscope --once example.com --expect-content "Example Domain"
 ```
 
 **Docker** (public image):
@@ -100,6 +101,7 @@ Every setting can be a command-line flag or an environment variable. A flag wins
 | `NETSCOPE_PORT` | `--port` | `8000` | Port for the dashboard and metrics |
 | `NETSCOPE_HOST` | `--host` | `127.0.0.1` | Address to listen on (`0.0.0.0` in containers) |
 | `NETSCOPE_TIMEOUT` | `--timeout` | `10` | Socket timeout in seconds |
+| `NETSCOPE_EXPECT_CONTENT` | `--expect-content` | none | Case-sensitive text that must appear in every target's response body |
 | | `--once` | off | Check once, print a report, exit non-zero if a check failed |
 
 ## Endpoints and metrics
@@ -119,7 +121,13 @@ Every setting can be a command-line flag or an environment variable. A flag wins
 | `netscope_stage_ms` | gauge | `url`, `stage` (dns, connect, tls, ttfb, total) |
 | `netscope_header_present` | gauge | `url`, `header` |
 | `netscope_cert_expiry_days` | gauge | `url` |
+| `netscope_content_match` | gauge | `url` |
 | `netscope_request_duration_ms` | histogram | `url`, `le` |
+
+When `--expect-content` (or `NETSCOPE_EXPECT_CONTENT`) is set, NetScope searches each response
+body for that exact, case-sensitive text. A missing match marks the target down, increments its
+error count, appears in the dashboard and metrics, and makes `--once` exit non-zero. The same
+expected text is used for all configured targets.
 
 ## Alert rules
 

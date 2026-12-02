@@ -1,7 +1,9 @@
+import sys
 import socket
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from unittest import mock
 
 from netscope import cli
 
@@ -41,6 +43,11 @@ class RequestTests(unittest.TestCase):
         self.assertEqual(result["body_size"], 5)
         self.assertEqual(result["headers"]["x-frame-options"], "DENY")
         self.assertNotIn("strict-transport-security", result["headers"])
+
+    def test_matches_expected_response_content(self):
+        url = f"http://127.0.0.1:{self.port}/"
+        self.assertTrue(cli.request(url, timeout=5, expected_content="ell")["content_match"])
+        self.assertFalse(cli.request(url, timeout=5, expected_content="welcome")["content_match"])
 
     def test_http_has_no_tls_stage(self):
         result = cli.request(f"http://127.0.0.1:{self.port}/", timeout=5)
@@ -83,6 +90,22 @@ class MetricsTests(unittest.TestCase):
     def test_inf_bucket_equals_total_count(self):
         cli.stats[self.URL]["hist_count"] = 4
         self.assertIn('le="+Inf"} 4', cli.render_metrics())
+
+
+class OnceModeTests(unittest.TestCase):
+    def test_missing_expected_content_exits_nonzero(self):
+        with (
+            mock.patch.object(sys, "argv", [
+                "netscope", "http://example.test/", "--once",
+                "--expect-content", "healthy",
+            ]),
+            mock.patch.object(cli, "request", return_value={"content_match": False}),
+            mock.patch.object(cli, "print_report"),
+        ):
+            with self.assertRaises(SystemExit) as ctx:
+                cli.main()
+
+        self.assertEqual(ctx.exception.code, 1)
 
 
 if __name__ == "__main__":

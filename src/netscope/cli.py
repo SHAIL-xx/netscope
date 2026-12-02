@@ -34,6 +34,7 @@ def new_stats():
         "last_error": None,
         "last_check": None,
         "cert_expiry_days": None,
+        "content_match": None,
         "bucket_counts": [0] * len(BUCKETS_MS),
         "hist_count": 0,
         "hist_sum": 0.0,
@@ -59,7 +60,7 @@ def cert_days_remaining(cert, now=None):
     return (expires - (time.time() if now is None else now)) / 86400
 
 
-def request(url, timeout):
+def request(url, timeout, expected_content=None):
     parts = urlsplit(url)
     scheme = parts.scheme
     assert scheme in ("http", "https"), "Only http/https supported"
@@ -123,7 +124,11 @@ def request(url, timeout):
         "headers": headers,
         "body_size": len(body),
         "timings": timings,
-        "cert_expiry_days": cert_days
+        "cert_expiry_days": cert_days,
+        "content_match": (
+            expected_content in body.decode("utf-8", errors="replace")
+            if expected_content is not None else None
+        ),
     }
 
 
@@ -132,6 +137,10 @@ def print_report(result):
     print(f"Resolved IP: {result['ip']}")
     print(f"Status:      {result['status']}")
     print(f"Body size:   {result['body_size']} bytes")
+    if result["content_match"] is not None:
+        state = "OK" if result["content_match"] else "FAIL"
+        outcome = "found" if result["content_match"] else "not found"
+        print(f"Content:     [{state}] expected text {outcome}")
     print("Timing breakdown:")
     for key, val in result["timings"].items():
         print(f"  {key:12s}: {val:.2f} ms")
@@ -154,12 +163,15 @@ def print_report(result):
         print(f"  [INFO] server header exposes: {result['headers']['server']}")
 
 
-def background_checker(target_url, interval_seconds, timeout, stop=None):
+def background_checker(
+    target_url, interval_seconds, timeout, stop=None, expected_content=None
+):
     stop = stop or threading.Event()
     while not stop.is_set():
         try:
-            result = request(target_url, timeout)
+            result = request(target_url, timeout, expected_content)
             t = result["timings"]
+            content_match = result["content_match"]
             with stats_lock:
                 st = stats[target_url]
                 st["requests_total"] += 1
@@ -168,7 +180,12 @@ def background_checker(target_url, interval_seconds, timeout, stop=None):
                 st["headers_present"] = {
                     h: (h in result["headers"]) for h in CHECKED_HEADERS
                 }
-                st["last_error"] = None
+                st["content_match"] = content_match
+                if content_match is False:
+                    st["errors_total"] += 1
+                    st["last_error"] = "Expected content not found in response"
+                else:
+                    st["last_error"] = None
                 st["last_check"] = time.time()
                 st["cert_expiry_days"] = result["cert_expiry_days"]
                 st["hist_count"] += 1
@@ -180,13 +197,15 @@ def background_checker(target_url, interval_seconds, timeout, stop=None):
                 f"{k.replace('_ms', '')}={v:.0f}" for k, v in t.items() if k != "total_ms"
             )
             missing = [h for h in CHECKED_HEADERS if h not in result["headers"]]
-            print(f"[checked] {target_url} -> {result['status_code']} "
+            log_status = "[checked]" if content_match is not False else "[content-mismatch]"
+            print(f"{log_status} {target_url} -> {result['status_code']} "
                   f"total={t['total_ms']:.0f}ms | {stages} | missing_headers={len(missing)}")
         except Exception as e:
             with stats_lock:
                 st = stats[target_url]
                 st["requests_total"] += 1
                 st["errors_total"] += 1
+                st["content_match"] = None
                 st["last_error"] = f"{type(e).__name__}: {e}"
                 st["last_check"] = time.time()
             print(f"[error] {target_url} -> {type(e).__name__}: {e}")
@@ -232,6 +251,17 @@ def render_metrics():
     for url, st in snap.items():
         if st["cert_expiry_days"] is not None:
             lines.append(f'netscope_cert_expiry_days{{url="{url}"}} {st["cert_expiry_days"]:.1f}')
+
+    header(
+        "netscope_content_match", "gauge",
+        "1 if expected response content was found, else 0",
+    )
+    for url, st in snap.items():
+        if st["content_match"] is not None:
+            lines.append(
+                f'netscope_content_match{{url="{url}"}} '
+                f'{1 if st["content_match"] else 0}'
+            )
     
     header("netscope_request_duration_ms", "histogram", "Total request duration in ms")
     for url, st in snap.items():
@@ -270,6 +300,7 @@ def render_status():
             "timings": st["last_timings"],
             "headers": st["headers_present"],
             "cert_days": st["cert_expiry_days"],
+            "content_match": st["content_match"],
             "last_error": st["last_error"],
             "last_check": st["last_check"],
         })
@@ -324,7 +355,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     <table>
       <thead>
         <tr><th>Site</th><th>State</th><th>HTTP</th><th>Total</th><th>Stages (ms)</th>
-        <th>Headers</th><th>Cert</th><th>Checks</th><th>Last check</th><th>Last error</th></tr>
+        <th>Headers</th><th>Content</th><th>Cert</th><th>Checks</th><th>Last check</th><th>Last error</th></tr>
       </thead>
       <tbody id="rows"></tbody>
     </table>
@@ -388,6 +419,10 @@ function render(data) {
       hdrs.appendChild(b);
     }
     tr.appendChild(td(hdrs));
+    const content = t.content_match === null || t.content_match === undefined
+      ? "-" : el("span", "badge " + (t.content_match ? "up" : "down"),
+                 t.content_match ? "MATCH" : "MISSING");
+    tr.appendChild(td(content));
     tr.appendChild(td(certBadge(t.cert_days)));
     tr.appendChild(td(t.requests_total + " (" + t.errors_total + " errors)", "num"));
 
@@ -459,6 +494,10 @@ def main():
                              "if none are given, NETSCOPE_TARGETS is used (comma-separated)")
     parser.add_argument("--once", action="store_true",
                         help="check each URL once, print a report, and exit")
+    parser.add_argument("--expect-content",
+                        default=env_default("NETSCOPE_EXPECT_CONTENT", str, None),
+                        help="text that must appear in every response body "
+                             "(default: NETSCOPE_EXPECT_CONTENT)")
     parser.add_argument("--interval", type=float,
                         default=env_default("NETSCOPE_INTERVAL", float, 10),
                         help="seconds between checks in watch mode "
@@ -477,6 +516,8 @@ def main():
 
     if args.interval <= 0:
         parser.error("--interval must be greater than 0")
+    if args.expect_content == "":
+        parser.error("--expect-content must not be empty")
 
     raw_urls = args.urls or os.environ.get("NETSCOPE_TARGETS", "").replace(",", " ").split()
     if not raw_urls:
@@ -487,7 +528,10 @@ def main():
         failed = False
         for url in urls:
             try:
-                print_report(request(url, args.timeout))
+                result = request(url, args.timeout, args.expect_content)
+                print_report(result)
+                if result["content_match"] is False:
+                    failed = True
             except Exception as e:
                 failed = True
                 print(f"[error] {url} -> {type(e).__name__}: {e}")
@@ -511,7 +555,7 @@ def main():
         stats[url] = new_stats()
         threading.Thread(
             target=background_checker,
-            args=(url, args.interval, args.timeout),
+            args=(url, args.interval, args.timeout, None, args.expect_content),
             daemon=True,
         ).start()
 

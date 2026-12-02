@@ -5,6 +5,7 @@ import unittest
 import urllib.error
 import urllib.request
 from http.server import HTTPServer
+from unittest import mock
 
 from netscope import cli
 
@@ -46,6 +47,32 @@ class StatusTests(unittest.TestCase):
         st = cli.stats[url]
         self.assertGreaterEqual(st["errors_total"], 2)
         self.assertIsNotNone(st["last_error"])
+
+    def test_content_mismatch_marks_target_down(self):
+        url = "http://content-mismatch/"
+        cli.stats[url] = cli.new_stats()
+        stop = threading.Event()
+        result = {
+            "timings": {"total_ms": 1},
+            "status_code": 200,
+            "headers": {},
+            "cert_expiry_days": None,
+            "content_match": False,
+        }
+
+        def fake_request(*args):
+            stop.set()
+            return result
+
+        with mock.patch.object(cli, "request", side_effect=fake_request):
+            cli.background_checker(url, 0.05, 2, stop, "expected")
+
+        target = cli.render_status()["targets"][0]
+        self.assertEqual(target["state"], "down")
+        self.assertFalse(target["content_match"])
+        self.assertEqual(target["errors_total"], 1)
+        self.assertIn('netscope_content_match{url="http://content-mismatch/"} 0',
+                      cli.render_metrics())
 
 
 class HttpEndpointTests(unittest.TestCase):
